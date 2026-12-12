@@ -3,11 +3,49 @@
     "layout": {
       "center": [
         {
-          "id": "dwm.clock",
           "fontSize": 22,
           "format": "ddd d MMM h:mm AP",
           "formatAlt": "d MMMM 'W'ww yyyy",
+          "id": "dwm.clock",
           "verticalFormat": "h\n—\nmm\nAP"
+        }
+      ],
+      "centerBegin": [
+        {
+          "id": "dwm.indicators"
+        }
+      ],
+      "centerEnd": [
+        {
+          "cities": [
+            {
+              "name": "Central",
+              "zone": "US/Central"
+            },
+            {
+              "name": "Sao Paulo",
+              "zone": "America/Sao_Paulo"
+            },
+            {
+              "name": "London",
+              "zone": "Europe/London"
+            },
+            {
+              "name": "Dubai",
+              "zone": "Asia/Dubai"
+            },
+            {
+              "name": "Tokyo",
+              "zone": "Asia/Tokyo"
+            }
+          ],
+          "id": "omarchy.elsewhen"
+        },
+        {
+          "id": "omarchy.weather"
+        },
+        {
+          "id": "omarchy.system-update"
         }
       ],
       "left": [
@@ -54,6 +92,9 @@
           "id": "omarchy.network"
         },
         {
+          "id": "omarchy.mv7plus"
+        },
+        {
           "id": "omarchy.audio"
         },
         {
@@ -61,44 +102,6 @@
         },
         {
           "id": "omarchy.power"
-        }
-      ],
-      "centerBegin": [
-        {
-          "id": "dwm.indicators"
-        }
-      ],
-      "centerEnd": [
-        {
-          "id": "omarchy.elsewhen",
-          "cities": [
-            {
-              "name": "Central",
-              "zone": "US/Central"
-            },
-            {
-              "name": "Sao Paulo",
-              "zone": "America/Sao_Paulo"
-            },
-            {
-              "name": "London",
-              "zone": "Europe/London"
-            },
-            {
-              "name": "Dubai",
-              "zone": "Asia/Dubai"
-            },
-            {
-              "name": "Tokyo",
-              "zone": "Asia/Tokyo"
-            }
-          ]
-        },
-        {
-          "id": "omarchy.weather"
-        },
-        {
-          "id": "omarchy.system-update"
         }
       ],
       "tray": []
@@ -112,6 +115,9 @@
   "disabledPlugins": [
     "omarchy.lock"
   ],
+  "dock": {
+    "visibility": "hidden"
+  },
   "idle": {
     "lock": 1200,
     "screensaver": 150
@@ -121,8 +127,8 @@
       "id": "dwm.alttab"
     },
     {
-      "id": "io.github.sirjul1337.lock-explorer",
-      "design": "zen"
+      "design": "zen",
+      "id": "io.github.sirjul1337.lock-explorer"
     },
     {
       "id": "io.github.deunnis.lacquer"

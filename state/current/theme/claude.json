@@ -32,6 +32,7 @@
     "diffRemovedWord": "#2c3127",
     "userMessageBackground": "#0c0c0c",
     "userMessageBackgroundHover": "#131313",
+    "composerSidebarBackground": "#0a0a0a",
     "bashMessageBackgroundColor": "#0c0c0c",
     "memoryBackgroundColor": "#0c0c0c",
     "selectionBg": "#333333",

@@ -118,7 +118,7 @@
         "list.focusForeground": "#c1c1c1",
         "list.focusOutline": "#8a9a7b60",
         "list.highlightForeground": "#8a9a7b",
-        "list.hoverBackground": "#000000",
+        "list.hoverBackground": "#8a9a7b20",
         "list.hoverForeground": "#c1c1c1",
         "list.inactiveSelectionBackground": "#50505040",
         "list.inactiveSelectionForeground": "#c1c1c1",
