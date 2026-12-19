@@ -154,7 +154,6 @@ owe-lockfeed
 pacman-contrib
 pamixer
 papers
-pi-coding-agent
 pinta
 pipewire
 pipewire-alsa
