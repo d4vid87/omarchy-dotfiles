@@ -74,6 +74,7 @@ gvfs-mtp
 gvfs-nfs
 gvfs-smb
 herdr
+hermes-desktop
 hype
 hyprland
 hyprland-guiutils
