@@ -109,7 +109,6 @@ linux-headers
 linux-omarchy
 linux-omarchy-headers
 linux-omarchy-nvidia-open
-llama-cpp
 llvm
 localsend
 lua51
