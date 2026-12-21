@@ -1,0 +1,343 @@
+import QtQuick
+import qs.Commons
+import "Chart.js" as Chart
+import "History.js" as History
+import "Quote.js" as Quote
+import "Morph.js" as Morph
+import "Motion.js" as Motion
+// The chart a surface shows, the moment it shows (the scrub, and the replay
+// that drives it), and how a change of chart moves: another stock's or
+// another range's bends out of the one before (`morph`), and what else
+// changes with a stock arrives on the same beat (`arrival`); any other change
+// draws in from the first trade. It decides once per change of the view the
+// surface holds, whoever made it, and draws nothing itself.
+Item {
+  id: root
+
+  property var view: null
+  property bool surfaceOpen: false
+  // Retro snaps the day's moment to five minutes.
+  property bool retro: false
+  property var calendars: null
+
+  // The view's chart once it can be drawn, until then the one already on
+  // screen. A binding, so no reader sees it out of step with the view. `held`
+  // changes only with a view that brings a chart, and is read only while the
+  // view has none, so the order the handler and this binding run in can't
+  // matter.
+  readonly property var chart: view && view.chart ? view.chart : held
+  property var held: null
+  readonly property bool loading: !chart || !view || chart.symbol !== view.featured || chart.range !== view.range
+  // The held chart dims once the next is a quarter of a second on its way, so
+  // one that comes sooner changes nothing, and lifts as it lands. Another chart
+  // asked for while the dim lifts goes back to it at once.
+  property real dimmed: 0
+  onLoadingChanged: {
+    if (!loading) {
+      slowTimer.stop()
+      dimTo(0)
+    } else if (dimmed > 0) dimTo(1)
+    else if (surfaceOpen) slowTimer.restart()
+  }
+  function dimTo(target) {
+    dimAnim.stop()
+    if (dimmed === target) return
+    dimAnim.from = dimmed
+    dimAnim.to = target
+    dimAnim.start()
+  }
+  Timer {
+    id: slowTimer
+    interval: 250
+    onTriggered: if (root.loading) root.dimTo(1)
+  }
+  NumberAnimation {
+    id: dimAnim
+    target: root
+    property: "dimmed"
+    duration: Motion.duration(Style, 160)
+    easing.type: Easing.Bezier
+    easing.bezierCurve: Motion.curve(Style)
+  }
+
+  readonly property bool historyActive: !!chart && chart.range !== "1D"
+  readonly property var history: chart ? chart.history : null
+  readonly property bool historyShown: historyActive && !!history
+  readonly property var quote: chart ? chart.quote : null
+  readonly property var day: chart ? chart.day : null
+  // Where the day has a newer trade than the quote's own, for the line under
+  // the price.
+  readonly property var latest: chart ? chart.latest : null
+  // A range whose first fetch failed shows the day.
+  readonly property var geometry: geometryOf(chart)
+  function geometryOf(c) {
+    if (!c) return null
+    if (c.range !== "1D" && c.history) return History.historyGeometry(c.history)
+    return c.day ? Chart.chartGeometry(c.day, calendars) : null
+  }
+  // Scrubbing and replay keep from the first trade to the last: while the day
+  // runs, its axis runs past them, through hours with no price to read.
+  readonly property int scrubStart: day && day.points.length ? day.points[0].t : 0
+  readonly property int scrubEnd: day && Quote.lastTradeTime(day) !== null ? Quote.lastTradeTime(day) : 0
+
+  // 0 for now.
+  property int scrubT: 0
+  // Retro's day moves in five minutes, but a scrub held at either end reads
+  // that trade, so a lone trade or the newest isn't swapped for the one before.
+  readonly property int scrubShown: historyActive || !retro || !scrubT || scrubT === scrubStart || scrubT === scrubEnd ? scrubT
+    : Math.max(scrubStart, Math.min(scrubEnd, Math.round(scrubT / 300) * 300))
+  readonly property real scrubX: historyShown && scrubShown ? History.historyFraction(history, scrubShown)
+    : (!historyActive && day && scrubShown ? Chart.fractionAtTime(day, scrubShown) : -1)
+  // The painters sweep the draw-in from the first trade to the newest, so a
+  // day partly gone takes its whole time too.
+  property real reveal: 1
+  // Another stock's chart bends out of the one before (`morphFrom`), and
+  // the animal crosses with it (`arrival`), while the words and figures
+  // change at once. One clock, even in time (`beat`, 0 to 1): what travels
+  // eases it on OutCubic (`morph`), and retro's wave takes columns at its
+  // even pace, so none of its frames stands still.
+  property var morphFrom: null
+  property real beat: 1
+  readonly property real morph: 1 - Math.pow(1 - beat, 3)
+  property bool stockSwitch: false
+  readonly property real arrival: stockSwitch ? morph : 1
+  // Smooth eases on OutCubic, retro steps evenly in time: drives the header
+  // animal across both stock switches and range switches.
+  readonly property real crossing: beat < 1 ? (retro ? beat : morph) : 1
+  property real replayPosition: 0
+  readonly property bool replayRunning: replayAnim.running
+  // What plays alongside keeps to it, and to its InOutSine. The reader asks
+  // for a replay, as they would press play, so it plays its 2 s even with the
+  // shell's animations off.
+  readonly property int replayDuration: 2000
+  // Said before its first frame, so what plays alongside starts with it.
+  signal replayStarted(real from, real to)
+  // Stopped, or held by a closing surface; one that runs to its end says
+  // nothing.
+  signal replayCut()
+  // The painters draw in behind it in the plot's terms, retro's whole columns
+  // included.
+  readonly property real replayX: replayRunning && scrubX >= 0 ? scrubX : -1
+
+  // Each change of the view is compared with this once: another stock's
+  // chart, or another range's, bends out of the one on screen; one asked for
+  // and not ready keeps the chart on screen whole and still; new data for the
+  // same chart is taken as it is.
+  property var seen: null
+  onViewChanged: {
+    var before = seen
+    seen = view
+    var last = held
+    var next = view && view.chart ? view.chart : held
+    held = next
+    if (!before) return
+    var moved = chartKeyOf(next) !== chartKeyOf(last)
+    var refreshed = !moved && next !== last
+    var asked = view.featured !== before.featured || view.range !== before.range
+    // A replay and a scrub belong to the chart they started on, and to data
+    // that still holds their moment.
+    if (moved || asked || (refreshed && scrubT && !covers(next, scrubT))) clearScrub()
+    var stock = moved && !!last && !!next && last.symbol !== next.symbol
+    if (moved && !!last && !!next && (stock || last.range !== next.range)) {
+      if (shows) bend(geometryOf(last), stock)
+      else finish()
+    } else if (moved) {
+      if (shows) drawIn()
+      else finish()
+    } else if (asked) {
+      drawInAnim.stop()
+      reveal = 1
+      if (loading && dimmed === 0 && surfaceOpen) slowTimer.restart()
+    }
+  }
+
+  // With the day standing in for a failed range, a retry that lands is a
+  // change.
+  function chartKeyOf(chart) {
+    return chart ? chart.symbol + "|" + chart.range + (chart.failed ? "|failed" : "") : ""
+  }
+
+  // A refresh that brings a range's new history, or the day's next session,
+  // may not hold `t`.
+  function covers(chart, t) {
+    if (chart.history) return History.historyFraction(chart.history, t) >= 0
+    return !!chart.day && Chart.fractionAtTime(chart.day, t) >= 0
+  }
+
+  // A chart held while the next loads takes no scrub and no replay; a closing
+  // surface takes no scrub.
+  function scrubTo(fraction) {
+    if (loading || !surfaceOpen) return
+    // A scrub reads the chart it lands on.
+    if (morphAnim.running) endBend()
+    if (historyActive) {
+      if (!historyShown) return
+      var bar = History.historyBarAt(history, fraction)
+      scrubT = bar ? bar.t : 0
+      return
+    }
+    if (!day || !scrubEnd) return
+    var t = Chart.timeAtFraction(day, fraction)
+    scrubT = Math.max(scrubStart, Math.min(t, scrubEnd))
+  }
+
+  // A step on a range is one drawn point, the start among them.
+  function nudgeScrub(steps) {
+    if (loading) return
+    // A scrub reads the chart it lands on.
+    if (morphAnim.running) endBend()
+    if (historyActive) {
+      var drawn = historyShown ? History.drawnBars(history).length : 0
+      if (drawn < 2) return
+      var fraction = scrubT ? History.historyFraction(history, scrubT) : 1
+      scrubTo(fraction + steps / (drawn - 1))
+      return
+    }
+    if (!day || !scrubEnd) return
+    scrubT = Math.max(scrubStart, Chart.stepTime(day, scrubT || scrubEnd, steps, scrubEnd))
+  }
+
+  function clearScrub() {
+    stopReplay()
+    scrubT = 0
+  }
+
+  readonly property bool drawingIn: drawInAnim.running || morphAnim.running
+  function drawIn() {
+    endBend()
+    drawInAnim.restart()
+  }
+
+  // `stock`: another stock, whose figures arrive with it; another range
+  // keeps the price still. Smooth bends only between charts with a trade
+  // each: else the new one draws in from its first trade, on the same beat.
+  function bend(from, stock) {
+    drawInAnim.stop()
+    reveal = 1
+    morphAnim.stop()
+    stockSwitch = stock
+    var bends = retro || (!!Morph.span(from) && !!Morph.span(geometry))
+    morphFrom = bends ? from : null
+    beat = 0
+    morphAnim.start()
+    if (!bends) drawInAnim.start()
+  }
+
+  // What moves is shown at its end at once: for a surface no screen shows,
+  // and as the shell's animations are turned off.
+  property bool onScreen: true
+  readonly property bool shows: surfaceOpen && onScreen
+  function finish() {
+    if (morphAnim.running) endBend()
+    if (drawInAnim.running) {
+      drawInAnim.stop()
+      reveal = 1
+    }
+  }
+  // Judged a turn later, once a close has said so too.
+  onOnScreenChanged: if (!onScreen) Qt.callLater(function() { if (!root.onScreen && root.surfaceOpen) root.finish() })
+  Connections {
+    target: Style
+    ignoreUnknownSignals: true
+    function onReduceMotionChanged() { if (Style.reduceMotion) root.finish() }
+  }
+
+  function endBend() {
+    morphAnim.stop()
+    beat = 1
+    morphFrom = null
+    stockSwitch = false
+  }
+
+  // While the chart asked for is on its way, the one on screen stays whole and
+  // the new one draws in when it lands; the open is what the dim counts from.
+  function revealChart() {
+    drawInAnim.stop()
+    reveal = 1
+    if (!loading) drawIn()
+    else slowTimer.restart()
+  }
+
+  // A scrub that drives itself, the chart drawing in behind it, so the header,
+  // the price and the animal follow it: by time on the day, and by bar on a
+  // range.
+  function replay() {
+    if (loading) return
+    stopReplay()
+    drawInAnim.stop()
+    endBend()
+    reveal = 1
+    if (historyActive ? !historyShown || History.drawnBars(history).length < 2 : !geometry || !scrubEnd) return
+    replayAnim.from = historyActive ? 0 : Chart.fractionAtTime(day, scrubStart)
+    replayAnim.to = historyActive ? 1 : Chart.fractionAtTime(day, scrubEnd)
+    // Its first moment at once, before the animation's first step.
+    scrubTo(replayAnim.from)
+    replayStarted(replayAnim.from, replayAnim.to)
+    replayAnim.start()
+  }
+
+  function stopReplay() {
+    if (!replayAnim.running) return
+    replayAnim.stop()
+    replayCut()
+  }
+
+  // A closing surface stops what moves where it is: a replay keeps what it had
+  // drawn, a draw-in what it had revealed, a bend where it was, the dim where
+  // it was.
+  function freeze() {
+    if (replayAnim.running) {
+      replayAnim.pause()
+      replayCut()
+    }
+    drawInAnim.stop()
+    morphAnim.stop()
+    slowTimer.stop()
+    dimAnim.stop()
+  }
+
+  // Before an open's first frame.
+  function reset() {
+    stopReplay()
+    endBend()
+    reveal = 1
+    scrubT = 0
+    dimmed = 0
+  }
+
+  // A draw-in travels: OutCubic, as Omarchy's own travel does, so the last
+  // frames still move and the live dot comes as the line ends. Ends once the
+  // sweep is within half a pixel of the far edge, avoiding identical tail frames.
+  NumberAnimation {
+    id: drawInAnim
+    target: root
+    property: "reveal"
+    from: 0
+    to: 1
+    duration: Motion.duration(Style, 320)
+    easing.type: Easing.OutCubic
+  }
+  onRevealChanged: if (drawInAnim.running && 1 - reveal < 0.001) {
+    drawInAnim.stop()
+    reveal = 1
+  }
+
+  NumberAnimation {
+    id: morphAnim
+    target: root
+    property: "beat"
+    to: 1
+    duration: Motion.duration(Style, Motion.SWITCH_MS)
+    onFinished: root.endBend()
+  }
+
+  NumberAnimation {
+    id: replayAnim
+    target: root
+    property: "replayPosition"
+    duration: root.replayDuration
+    easing.type: Easing.InOutSine
+    onFinished: root.scrubT = 0
+  }
+  onReplayPositionChanged: if (replayAnim.running) scrubTo(replayPosition)
+}

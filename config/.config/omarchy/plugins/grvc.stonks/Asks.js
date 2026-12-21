@@ -1,0 +1,587 @@
+.pragma library
+.import "Calendar.js" as Calendar
+.import "CarriedClose.js" as CarriedClose
+.import "Fundamentals.js" as Fundamentals
+.import "History.js" as History
+.import "Market.js" as Market
+.import "Overnight.js" as Overnight
+.import "Quote.js" as Quote
+
+// What Stonks asks Yahoo and Robinhood for, and when. Screens and each
+// host's gate still decide whether it goes now.
+
+// ---- Quotes
+
+// Two seconds of a minute are never more than 30 s apart one way, so a
+// symbol answered at its own second (featured, added, retried) joins the
+// next run and the list stays one run.
+var DUE_SOON = 30
+
+var REFRESH_AGAIN = 10
+
+var TRIES = 3
+
+// Reads each calendar once, not once a listing.
+function calendarsAt(calendars, now) {
+  var read = new Map()
+  var lookup = Calendar.calendarLookup(calendars)
+  return function(quote) {
+    var cal = lookup(quote)
+    if (!read.has(cal)) read.set(cal, Calendar.calendarNow(cal, now))
+    return read.get(cal)
+  }
+}
+
+function watchedSymbols(allSymbols, featured, open) {
+  return allSymbols.filter(function(s) { return open || s === featured })
+}
+
+function readingOrder(featured, sights, shown, allSymbols) {
+  var order = []
+  var seen = Object.create(null)
+  var add = function(s) {
+    if (!s || seen[s]) return
+    seen[s] = true
+    order.push(s)
+  }
+  if (featured) add(featured)
+  sights.forEach(function(sight) { sight.symbols.forEach(add) })
+  shown.forEach(add)
+  allSymbols.forEach(add)
+  return order
+}
+
+// The featured stock skips the quiet wait (`quietUntil`), so a calendar wrong
+// about a session can't leave the pill behind; so does a failed answer,
+// which may answer next time.
+function quotesDue(watched, entries, asked, quotes, charted, featured, now, interval, calNow) {
+  var at = {}
+  var dayOf = Calendar.tradingDays()
+  watched.forEach(function(s) {
+    var entry = entries[s]
+    if (!entry || entry.status === "saved" || s in asked) return
+    var cal = calNow(quotes[s])
+    var quiet = s === featured || entry.status !== "ok" ? 0 : quietUntil(quotes[s], entry.receivedAt, now, cal, dayOf)
+    at[s] = entry.answeredAt > now ? now : quiet
+      || entry.answeredAt + quoteCadence(quotes[s], now, interval, charted.indexOf(s) >= 0, cal)
+  })
+  var symbols = Object.keys(at)
+  var asking = symbols.some(function(s) { return at[s] <= now })
+  var cutoff = asking ? now + DUE_SOON : now
+  var due = []
+  var next = 0
+  for (var i = 0; i < symbols.length; i++) {
+    var sym = symbols[i]
+    if (at[sym] <= cutoff) due.push(sym)
+    else if (next === 0 || at[sym] < next) next = at[sym]
+  }
+  return { due: due, next: next }
+}
+
+function refreshQuotes(watched, entries, now) {
+  return watched.filter(function(s) {
+    var entry = entries[s]
+    return !!entry && entry.status !== "saved" && now - entry.answeredAt > REFRESH_AGAIN
+  })
+}
+
+function firstAnswer(entry) {
+  return !entry || entry.status === "saved"
+}
+
+function keptAsks(asked, watched, entries, running) {
+  var next = {}
+  var dropped = false
+  for (var s in asked) {
+    if (firstAnswer(entries[s]) || watched.indexOf(s) >= 0 || running.indexOf(s) >= 0) next[s] = asked[s]
+    else dropped = true
+  }
+  return dropped ? next : asked
+}
+
+function runWaiting(symbols, asked, entries, first, held) {
+  return symbols.filter(function(s) {
+    return s in asked && firstAnswer(entries[s]) === first && held.indexOf(s) < 0
+  })
+}
+
+// Only a stock some screen shows: the rest wait until one does.
+function runJudging(toJudge, asked, held, watched) {
+  return toJudge.filter(function(s) { return watched.indexOf(s) >= 0 && !(s in asked) && held.indexOf(s) < 0 })
+}
+
+// A stock's batch of one is a chart: one request either way, and a chart
+// has opens; a coin's stays spark, even alone. A coin's open is its price 24
+// hours ago, read from the closes, but it asks for two days
+// (`twoDays`), and a batch asks two days for all when one wants two,
+// so coins batch apart from stocks.
+function quoteRequests(waiting, asked, symbols, featured, charted, bulk, coins) {
+  var rank = Object.create(null)
+  for (var r = 0; r < symbols.length; r++) rank[symbols[r]] = r
+  var rankOf = function(s) { return rank[s] !== undefined ? rank[s] : -1 }
+  var order = waiting.slice().sort(function(a, b) {
+    return (b === featured) - (a === featured) || asked[a] - asked[b] || rankOf(a) - rankOf(b)
+  })
+  var chartedSet = Object.create(null)
+  for (var c = 0; c < charted.length; c++) chartedSet[charted[c]] = true
+  var coinSet = Object.create(null)
+  if (coins) for (var k = 0; k < coins.length; k++) coinSet[coins[k]] = true
+  var alone = function(s) { return !bulk || chartedSet[s] === true }
+  var coin = function(s) { return coinSet[s] === true }
+  var charts = order.filter(alone).map(function(s) { return { symbols: [s], spark: false } })
+  var batches = []
+  var batched = order.filter(function(s) { return !alone(s) && !coin(s) })
+  for (var i = 0; i < batched.length; i += Quote.SPARK_BATCH) {
+    var batch = batched.slice(i, i + Quote.SPARK_BATCH)
+    batches.push({ symbols: batch, spark: batch.length > 1 })
+  }
+  var coined = order.filter(function(s) { return !alone(s) && coin(s) })
+  for (var j = 0; j < coined.length; j += Quote.SPARK_BATCH) batches.push({ symbols: coined.slice(j, j + Quote.SPARK_BATCH), spark: true })
+  // Each batch is in the order asked, so its first symbol places it.
+  var orderRank = Object.create(null)
+  for (var o = 0; o < order.length; o++) orderRank[order[o]] = o
+  batches.sort(function(x, y) { return orderRank[x.symbols[0]] - orderRank[y.symbols[0]] })
+  return charts.concat(batches)
+}
+
+// A spark quote has no opens for the hero's line or the day's open.
+function sparkCharted(charted, quotes, entries, afterLanding) {
+  return charted.filter(function(s) {
+    return !!quotes[s] && !!quotes[s].closesOnly && !(afterLanding && entries[s] && entries[s].status === "failed")
+  })
+}
+
+// A refusal or no answer is the host's, not the symbol's: it stays asked
+// for, and the gate paces it.
+function answerVerdict(kind, outcome, tries, judgingOnly) {
+  if (kind === "refused" || kind === "none") return "host"
+  var quote = kind === "ok" && outcome && outcome !== "missing" ? outcome.quote : null
+  if (quote) return "show"
+  if (judgingOnly) return "unchanged"
+  if (kind !== "missing" && outcome !== "missing" && tries < TRIES - 1) return "retry"
+  return "fail"
+}
+
+// What a run's answers do to the quotes held. `held` is the feed's { quotes,
+// entries, asked, tries, toJudge }; `requests` are the run's, by each
+// answer's `index`, and `symbols` those the feed still keeps. Returns the
+// next of each, `quotes` the same object when no quote changed, so nothing
+// is worked out again and no line repaints; and `retry`, the symbols to ask
+// again once the feed has waited, `back`, every symbol answered, and
+// `warnings`, what to say in the log.
+function quotesLanded(held, requests, got, symbols, calendars, now) {
+  var quotes = null
+  var entries = Object.assign({}, held.entries)
+  var asked = Object.assign({}, held.asked)
+  var tries = Object.assign({}, held.tries)
+  var toJudge = held.toJudge.slice()
+  var retry = [], back = [], warnings = []
+  var show = function(symbol, answered) {
+    var previous = held.quotes[symbol]
+    var carried = CarriedClose.carryClose(previous, answered, calendars, now)
+    // It keeps the listing date its quote was given (`Overnight.withListDates`),
+    // so an unchanged answer stays the same quote.
+    var quote = previous && previous.listDate ? Object.assign({}, carried, { listDate: previous.listDate }) : carried
+    var dropped = Quote.bucketTimes(quote.droppedTimes)
+    if (dropped && dropped !== Quote.bucketTimes(previous ? previous.droppedTimes : null) && !quote.closesOnly)
+      warnings.push(symbol + " dropped stray buckets " + dropped)
+    if (!previous || !Quote.sameQuote(quote, previous)) {
+      if (!quotes) quotes = Object.assign({}, held.quotes)
+      quotes[symbol] = quote
+    }
+    entries[symbol] = { status: "ok", receivedAt: now, answeredAt: now }
+  }
+  var heard = function(answer, request, symbol) {
+    // Removed while its run was out.
+    if (symbols.indexOf(symbol) < 0) return
+    // A judging chart keeps the spark answer's second: the symbol stays due
+    // with the rest of its run.
+    var judging = !request.spark && held.toJudge.indexOf(symbol) >= 0
+    var outcome = answer.kind === "ok" ? answer.outcomes[symbol] : null
+    var verdict = answerVerdict(answer.kind, outcome, tries[symbol] || 0, judging && !(symbol in held.asked))
+    // A refusal or no answer leaves it asked, for the gate to pace.
+    if (verdict === "host") return
+    if (!request.spark) toJudge = toJudge.filter(function(s) { return s !== symbol })
+    if (verdict === "unchanged") return
+    if (verdict === "show") {
+      if (outcome.unjudged && toJudge.indexOf(symbol) < 0) toJudge.push(symbol)
+      show(symbol, outcome.quote)
+      if (judging && held.entries[symbol]) entries[symbol].answeredAt = held.entries[symbol].answeredAt
+    } else if (verdict === "retry") {
+      tries[symbol] = (tries[symbol] || 0) + 1
+      retry.push(symbol)
+      return
+    } else {
+      var missing = answer.kind === "missing" || outcome === "missing"
+      entries[symbol] = Object.assign({}, entries[symbol] || { receivedAt: 0 }, { status: "failed", missing: missing, answeredAt: now })
+    }
+    delete asked[symbol]
+    delete tries[symbol]
+  }
+  got.forEach(function(answer) {
+    var request = requests[answer.index]
+    if (!request) return
+    request.symbols.forEach(function(symbol) { heard(answer, request, symbol) })
+    back = back.concat(request.symbols)
+  })
+  return {
+    quotes: quotes || held.quotes, entries: entries, asked: asked, tries: tries,
+    toJudge: toJudge.filter(function(s) { return symbols.indexOf(s) >= 0 }),
+    retry: retry, back: back, warnings: warnings
+  }
+}
+
+// Asking sooner brings back the same price. An index's periods stay the last
+// session's until its open, and London's pre-market is Yahoo's alone, so the
+// calendar and Yahoo's current period both have a say.
+function quietUntil(quote, receivedAt, now, cal, dayOf) {
+  if (!quote || quote.crypto || !receivedAt) return 0
+  var s = Market.clampedSession(quote.session, cal)
+  if (!s || !s.regular || receivedAt < (s.post || s.regular).end + Quote.SETTLED) return 0
+  var c = Market.clampedSession(quote.current, cal)
+  if (c && c.regular && receivedAt >= (c.pre || c.regular).start && receivedAt < (c.post || c.regular).end + Quote.SETTLED) return 0
+  var raw = cal && cal.cal !== undefined ? cal.cal : cal
+  var dateOf = cal && cal.dateOf ? cal.dateOf : null
+  var starts = []
+  if (raw) {
+    var day = dayOf(raw, receivedAt, dateOf)
+    if (day.to && receivedAt >= day.from && receivedAt < day.to + Quote.SETTLED) return 0
+    var open = receivedAt < day.from ? day.from : day.next
+    if (open) starts.push(open)
+  }
+  if (c && c.regular && (c.pre || c.regular).start > receivedAt) starts.push((c.pre || c.regular).start)
+  var next = starts.length ? Math.min.apply(null, starts) : 0
+  return next > now ? next : 0
+}
+
+// Yahoo's day answer for a stock turns to the coming day with its
+// pre-market, and London's and Tokyo's with their open, whose first bar
+// comes about 15 minutes late. Two days keep the last session in the answer
+// until the new one has a trade, and through its first minutes, while the
+// chart holds the last (`CarriedClose.heldDay`), a US stock's from its
+// pre-market on. An index's answer stays the last session's until its
+// open.
+function twoDays(quote, now, calendars) {
+  if (!quote) return true
+  if (quote.crypto) return true
+  if (quote.instrumentType === "INDEX") return false
+  var cal = Calendar.calendarFor(calendars, quote)
+  var date = cal ? Calendar.dateStringOf(Calendar.localDate(now, cal)) : ""
+  var segs = cal ? Calendar.segmentsOn(cal, date) : []
+  var pts = quote.points
+  var tradedSince = function(t) { return pts.length > 0 && pts[pts.length - 1].t >= t }
+  var held = function(open, pre) { return !tradedSince(open) || (CarriedClose.firstMinutes(quote, null, pre) && now < open + CarriedClose.HOLD_LIMIT) }
+  if (cal && cal.pre) {
+    var pre = Calendar.epochAt(cal, date, cal.pre.open)
+    return segs.length > 0 && now >= pre && (now < segs[0].start || (now < Calendar.postClose(cal, date) && held(segs[0].start, true)))
+  }
+  var open = segs.length ? { start: segs[0].start, end: segs[segs.length - 1].end } : !cal && quote.current ? quote.current.regular : null
+  if (!open || now < open.start || now >= open.end) return false
+  return held(open.start)
+}
+
+// How often, while Yahoo may still answer with the last session's quote
+// (`Market.awaitingOpen`).
+var OPENING_ASK = 15
+
+// Outside the session only the day's dim tail can move, so only a charted
+// stock keeps the interval.
+function quoteCadence(quote, now, interval, charted, calNow) {
+  if (!quote) return 15 * 60
+  if (quote.crypto || Market.regularNow(quote, now, calNow)) return Market.awaitingOpen(quote, now, calNow) ? Math.min(OPENING_ASK, interval) : interval
+  if (calNow.quiet || calNow.breakEnd) return 15 * 60
+  var phase = Market.sessionPhase(quote, now, calNow)
+  if (phase === "pre" || phase === "post") return charted ? interval : Math.max(5 * 60, interval)
+  return 15 * 60
+}
+
+// ---- Robinhood
+
+// A cached quote still fresh enough to ask Robinhood for the closed pill's
+// sparkline without waiting on Yahoo's first live answer.
+var SAVED_FRESH = 7 * 24 * 60 * 60
+
+// Small visible-row batches go with the chart waited on in one request; larger
+// runs still send the waited chart alone first.
+var WAITED_BATCH = 10
+
+// Trades due within half an interval go with those due now, so the list
+// stays one request each night's 5 minutes. With a surface open, the stock
+// on show, a preview and the rows in sight (`shownListings`) are asked; with
+// nothing open while a night trades, a pill's symbol is asked so its line
+// stays current. Every US stock or ETF's trades are asked alike, since
+// they say whether it trades at night (`Overnight.tradesAtNight`), and
+// with them the day it listed. `listDates` and `nights` are Robinhood's
+// entries; `quoteEntries` Yahoo's.
+function overnightAsks(s) {
+  if (!s.open && !s.pill) return null
+  var featured = s.featured
+  var cal = Overnight.overnightMarket(s.calendars)
+  var tonight = cal && !s.open ? Overnight.nightAt(cal, s.now) : null
+  var night = !!tonight && tonight.open && s.overnightSymbols.indexOf(featured) >= 0
+  var kept = s.open || night
+  var featuredEntry = s.quoteEntries[featured]
+  var savedFresh = !!featuredEntry && featuredEntry.status === "saved" && !!s.quotes && !!s.quotes[featured]
+    && featuredEntry.receivedAt > 0 && s.now - featuredEntry.receivedAt <= SAVED_FRESH
+  var live = !!featuredEntry && (featuredEntry.status === "ok" || savedFresh) && s.overnightSymbols.indexOf(featured) >= 0
+  if (!kept && !live) return null
+  var shown = shownListings(s)
+  var previewing = shown.previewing
+  var waited = previewing ? s.preview : featured
+  var listings = s.open ? shown.listings : [featured]
+  // By day with nothing open, once each stock the pill shows, and again
+  // after a check that failed.
+  var listDates = listings.filter(function(x) {
+    var entry = s.listDates[x]
+    return Overnight.listDateDue(entry, s.now) && (kept || !entry || entry.status === "failed")
+  })
+  // Listings asked together share `entry.at`, so each ask is judged once.
+  var judged = {}
+  var hole = null
+  if (s.yahooHole !== undefined) {
+    if (s.yahooHole !== null && s.yahooHole + Overnight.OVERNIGHT_LAG <= s.now) hole = s.yahooHole
+    if (previewing && s.previewQuote.session) {
+      var pHole = Overnight.yahooHole(s.previewQuote)
+      if (pHole !== null && pHole + Overnight.OVERNIGHT_LAG <= s.now && (hole === null || pHole > hole)) hole = pHole
+    }
+  } else {
+    var quotes = s.overnightSymbols.map(function(x) { return s.quotes[x] })
+    if (previewing && s.previewQuote.session) quotes.push(s.previewQuote)
+    hole = newestHole(quotes, s.now)
+  }
+  var holeDue = function(x) {
+    return hole !== null && Overnight.tradesAtNight(s.nights[x], cal) && Overnight.holeDue(hole, s.nights[x], s.now)
+  }
+  var tradesDue = function(x, at) {
+    var entry = s.nights[x]
+    if (!entry) return true
+    // At the clock's own second, not `at`: Robinhood's bars for the stretch
+    // must be in.
+    if (holeDue(x)) return true
+    if (!kept) return false
+    if (entry.status === "failed" && (entry.retry || s.probe)) return true
+    // One Robinhood doesn't carry, once a day, as its listing date is, in
+    // case it carries it later.
+    if (Overnight.uncarried(entry)) return at - entry.at >= Overnight.LIST_DATE_INTERVAL
+    var key = at + " " + entry.at + " " + entry.status
+    if (!(key in judged)) judged[key] = Overnight.overnightDue(entry.at, at, s.calendars, entry.status === "failed")
+    return judged[key]
+  }
+  var trades = listings.filter(function(x) { return tradesDue(x, s.now) })
+  if (trades.length > 0)
+    trades = listings.filter(function(x) { return tradesDue(x, s.now + Overnight.OVERNIGHT_INTERVAL / 2) })
+  if (listDates.length === 0 && trades.length === 0) return null
+  return { listDates: waitedAlone(listDates, waited, s.listDates), trades: waitedAlone(trades, waited, s.nights) }
+}
+
+// With a surface open, the US stock on show, a preview outside All and the
+// US rows in sight (`inSight`), the preview last; `previewing` says whether
+// it is among them.
+function shownListings(s) {
+  var previewing = s.open && s.previewShown && !!s.previewQuote && s.allSymbols.indexOf(s.preview) < 0
+    && Overnight.hasOvernight(s.previewQuote, s.calendars)
+  var shown = function(x) { return x === s.featured || (s.previewShown && x === s.preview) || s.inSight.indexOf(x) >= 0 }
+  return { listings: s.overnightSymbols.filter(shown).concat(previewing ? [s.preview] : []), previewing: previewing }
+}
+
+// The listings Robinhood's quote is asked about, for the night's last
+// trade, only while a night trades: with nothing open, the pill's stock
+// once its trades show it trading at night; with a surface open, the whole
+// list on show (plus the stock on show and a preview) so sorting by change
+// and the breadth bar agree with every row before it scrolls into sight,
+// skipping any listing whose trades already show it doesn't trade at night.
+function lastTradeListings(s) {
+  var cal = Overnight.overnightMarket(s.calendars)
+  var tonight = cal ? Overnight.nightAt(cal, s.now) : null
+  if (!tonight || !tonight.open || (!s.open && !s.pill)) return []
+  if (!s.open) {
+    return s.overnightSymbols.indexOf(s.featured) >= 0 && Overnight.tradesAtNight(s.nights[s.featured], cal)
+      ? [s.featured] : []
+  }
+  var shown = shownListings(s)
+  var rows = s.listSymbols || s.allSymbols
+  var listed = function(x) { return x === s.featured || (s.previewShown && x === s.preview) || rows.indexOf(x) >= 0 }
+  var listings = s.overnightSymbols.filter(listed).concat(shown.previewing ? [s.preview] : [])
+  return listings.filter(function(x) { return !s.nights[x] || Overnight.tradesAtNight(s.nights[x], cal) })
+}
+
+// The quote goes once any listed symbol has none yet, one asked before is
+// `interval` seconds old, or one is behind its trades: those asked now
+// (`alongside`), or answered since. A quote asked before its trades can't
+// say whether its trade is newer than their last bar
+// (`Overnight.joinedTrade`). With it go every listing not yet asked, those
+// due within half an interval, and those behind. `lastTrades` is the quote
+// feed's entries, `nights` the trades'.
+function lastTradeAsks(s, alongside) {
+  var traded = lastTradeListings(s)
+  var dueBy = function(at) {
+    return function(x) {
+      var e = s.lastTrades[x]
+      return !!e && ((e.status === "failed" && (!!e.retry || !!s.probe)) || at - e.at >= s.interval)
+    }
+  }
+  var behind = function(x) {
+    var entry = s.lastTrades[x]
+    return !!entry && ((alongside.indexOf(x) >= 0 && entry.at < s.now) || (!!s.nights[x] && s.nights[x].at > entry.at))
+  }
+  if (!traded.some(function(x) { return !s.lastTrades[x] }) && !traded.some(dueBy(s.now)) && !traded.some(behind)) return []
+  return traded.filter(function(x) { return !s.lastTrades[x] || dueBy(s.now + s.interval / 2)(x) || behind(x) })
+}
+
+// When the next quote falls due, for the clock to wake then; 0 for none.
+function lastTradeNext(s) {
+  return lastTradeListings(s).reduce(function(next, x) {
+    var entry = s.lastTrades[x]
+    return entry && (!next || entry.at + s.interval < next) ? entry.at + s.interval : next
+  }, 0)
+}
+
+// When the next Robinhood overnight bar, hole, or list-date check falls due,
+// so the clock wakes at its exact second without a 1 Hz open heartbeat.
+function overnightNext(s) {
+  if (!s.open && !s.pill) return 0
+  var cal = Overnight.overnightMarket(s.calendars)
+  var tonight = cal ? Overnight.nightAt(cal, s.now) : null
+  var nightOpen = !!tonight && tonight.open
+  var shown = shownListings(s)
+  var listings = s.open ? shown.listings : (s.overnightSymbols.indexOf(s.featured) >= 0 ? [s.featured] : [])
+  var next = 0
+  var take = function(at) { if (at > s.now && (!next || at < next)) next = at }
+  for (var i = 0; i < listings.length; i++) {
+    var x = listings[i]
+    var entry = s.nights[x]
+    if (entry) {
+      if (Overnight.uncarried(entry)) take(entry.at + Overnight.LIST_DATE_INTERVAL)
+      else if (entry.status === "failed" || nightOpen) take(entry.at + Overnight.OVERNIGHT_INTERVAL)
+    }
+    var ld = s.listDates[x]
+    if (ld && !Overnight.listDateSettled(ld, s.now))
+      take(ld.at + (ld.status === "ok" ? Overnight.LIST_DATE_INTERVAL : Overnight.OVERNIGHT_INTERVAL))
+  }
+  if (s.rawYahooHole !== null && s.rawYahooHole !== undefined) take(s.rawYahooHole + Overnight.OVERNIGHT_LAG)
+  if (shown.previewing && s.previewQuote && s.previewQuote.session) {
+    var pHole = Overnight.yahooHole(s.previewQuote)
+    if (pHole !== null) take(pHole + Overnight.OVERNIGHT_LAG)
+  }
+  return next
+}
+
+// The newest stretch Yahoo left empty in these quotes, once Robinhood's bars
+// for it are in; null if none.
+function newestHole(quotes, now) {
+  var hole = null
+  for (var i = 0; i < quotes.length; i++) {
+    var last = quotes[i] ? Overnight.yahooHole(quotes[i]) : null
+    if (last === null || last + Overnight.OVERNIGHT_LAG > now) continue
+    if (hole === null || last > hole) hole = last
+  }
+  return hole
+}
+
+// The chart waited on, the preview's or else the featured stock's, goes
+// alone ahead of a large run while it has no answer; small visible-row
+// batches go together in one request.
+function waitedAlone(symbols, waited, answers) {
+  if (symbols.length > WAITED_BATCH && symbols.indexOf(waited) >= 0 && !answers[waited]) return [waited]
+  return symbols
+}
+
+function refreshTrades(charts, overnightSymbols, askedAt, now, inSight, entries) {
+  var out = []
+  var add = function(s) { if (overnightSymbols.indexOf(s) >= 0 && out.indexOf(s) < 0) out.push(s) }
+  if (now - askedAt > REFRESH_AGAIN) charts.forEach(add)
+  if (entries) {
+    charts.concat(inSight || []).forEach(function(s) {
+      if (entries[s] && entries[s].status === "failed") add(s)
+    })
+  }
+  return out
+}
+
+// ---- Charts
+
+function chartsOnShow(openSurfaces, featured, preview, previewSurface, previewShown) {
+  if (openSurfaces.length === 0) return []
+  var charts = []
+  if (preview === "" || openSurfaces.some(function(s) { return s !== previewSurface }))
+    charts.push(featured)
+  if (preview !== "" && previewShown && charts.indexOf(preview) < 0)
+    charts.push(preview)
+  return charts.filter(function(s) { return s !== "" })
+}
+
+function historyCharts(charts, range) {
+  return range === "1D" ? [] : charts
+}
+
+// A chart answered under `REFRESH_AGAIN` ago is owed nothing, as a quote.
+function historyOwing(charts, range, entries, now) {
+  var owing = {}
+  charts.forEach(function(s) {
+    var key = History.historyKey(s, range)
+    var entry = entries[key]
+    if (!entry || now - entry.answeredAt > REFRESH_AGAIN) owing[key] = entry || null
+  })
+  return owing
+}
+
+function nextHistory(charts, range, entries, owing) {
+  var key = function(s) { return History.historyKey(s, range) }
+  var owed = charts.filter(function(s) { return key(s) in owing && entries[key(s)] === owing[key(s)] })
+  if (owed.length > 0) return { symbol: owed[0], force: true }
+  var unanswered = charts.filter(function(s) { return !entries[key(s)] })
+  return unanswered.length > 0 ? { symbol: unanswered[0], force: false } : null
+}
+
+function staleHistory(charts, range, entries, quotes, previewQuotes, now, calendars) {
+  for (var i = 0; i < charts.length; i++) {
+    var s = charts[i]
+    var entry = entries[History.historyKey(s, range)]
+    var quote = quotes[s] || previewQuotes[s]
+    var trading = !!quote && (quote.crypto || Market.inRegularSession(quote, now, calendars))
+    if (!!entry && !!entry.history && History.historyDue(range, entry, quote, now, trading)) return s
+  }
+  return ""
+}
+
+function aheadRows(open, range, charted, sights, keep) {
+  if (!open || range === "1D") return []
+  var rows = []
+  sights.forEach(function(sight) {
+    sight.symbols.forEach(function(s) { if (rows.indexOf(s) < 0 && charted.indexOf(s) < 0) rows.push(s) })
+  })
+  return rows.slice(0, keep - charted.length)
+}
+
+function aheadCharts(rows, range, entries, missed) {
+  return rows.filter(function(s) {
+    var key = History.historyKey(s, range)
+    return !entries[key] && !missed[key]
+  })
+}
+
+// ---- Cap and P/E
+
+function fundamentalsWanted(charted, quotes, previewQuotes) {
+  var wanted = []
+  charted.forEach(function(s) {
+    var quote = quotes[s] || previewQuotes[s]
+    if (!quote || !Fundamentals.hasFundamentals(quote)) return
+    if (wanted.indexOf(s) >= 0) return
+    wanted.push(s)
+  })
+  return wanted
+}
+
+// ---- The clock
+
+// `nowMs` is the wall clock, `now` the service's second. Wakes 5 ms past
+// the next minute boundary or the earliest discrete deadline, so nothing on
+// screen needs a 1 Hz open heartbeat while quotes, bells, pauses and overdue
+// marks still land on their exact second.
+function clockWait(open, nowMs, now, deadlines) {
+  var wall = Math.floor(nowMs / 1000)
+  var next = (Math.floor(wall / 60) + 1) * 60
+  deadlines.forEach(function(at) { if (at > now && at < next) next = at })
+  return Math.max(0, (next - wall - 1) * 1000 + 1000 - nowMs % 1000) + 5
+}

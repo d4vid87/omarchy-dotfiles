@@ -1,0 +1,21 @@
+out/
+# Local plans, research, session notes, and their archive.
+/docs/
+# The saved Yahoo and Robinhood answers, private: their terms don't allow
+# republishing them. The tests find them with test/fixtures-dir.sh.
+test/fixtures/
+# A machine's own rules, and agent files other than AGENTS.md, local to each
+# machine. The rules for everyone are in AGENTS.md and CONTRIBUTING.md.
+AGENTS.local.md
+CLAUDE.md
+GEMINI.md
+.cursorrules
+.cursor/
+.claude/
+.github/copilot-instructions.md
+.agents/
+.codex/
+cubic.yaml
+node_modules/
+.env
+*.log

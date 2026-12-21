@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "grvc.stonks",
+  "name": "Stonks",
+  "version": "1.4.6",
+  "author": "Gaurav Chande",
+  "license": "MIT",
+  "description": "Scroll through stocks in the bar. Click the ticker to see your watchlist and a chart. Follow stocks, ETFs, indexes and crypto on markets around the world, with pre-market, after-hours and overnight quotes for US stocks and ETFs. Each price stays in its own currency. Late prices show the time of the trade. Free, with no account or API key. Data from Yahoo Finance and Robinhood.",
+  "kinds": ["service", "bar-widget"],
+  "keepLoaded": true,
+  "entryPoints": {
+    "service": "Plugin.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Stonks",
+    "description": "Today's move for the stock you last looked at, with its chart a click away.",
+    "category": "Info",
+    "aliases": ["stocks", "stonks", "ticker"],
+    "allowMultiple": false,
+    "defaultSection": "center",
+    "defaults": {
+      "barStyle": "sparkline"
+    },
+    "schema": [
+      { "key": "barStyle", "type": "enum", "label": "Pill", "options": ["sparkline", "arrow", "text", "icon"], "defaultValue": "sparkline", "description": "How the pill looks in the center or left section of a top or bottom bar. Right-click the pill to change it." },
+      { "key": "barStyleRight", "type": "enum", "label": "Pill on the right", "options": ["sparkline", "arrow", "text", "icon"], "defaultValue": "icon", "description": "How the pill looks in the right section of a top or bottom bar, among the bar's icons. Right-click the pill there to change it." },
+      { "key": "barStyleVertical", "type": "enum", "label": "Pill on a side bar", "options": ["icon", "stacked"], "defaultValue": "icon", "description": "How the pill looks on a bar at the side of the screen: an icon for the day's move, or the symbol over its change. Right-click the pill there to switch." }
+    ]
+  }
+}

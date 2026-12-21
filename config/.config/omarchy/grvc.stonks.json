@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "symbols": [
+    "NVDA",
+    "AAPL",
+    "MSFT",
+    "SPY",
+    "TSLA",
+    "SPCX"
+  ],
+  "featured": "SPCX",
+  "order": "manual",
+  "reversed": false,
+  "changeMode": "pct",
+  "style": "smooth",
+  "refreshIntervalSec": 60,
+  "lists": [
+    {
+      "name": "Stonks",
+      "symbols": [
+        "SPCX"
+      ],
+      "order": "manual",
+      "reversed": false
+    }
+  ],
+  "list": "",
+  "range": "1D",
+  "hinted": true,
+  "sounds": false,
+  "updateCheck": true
+}
