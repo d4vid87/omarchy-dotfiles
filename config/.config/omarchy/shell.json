@@ -46,7 +46,7 @@
         },
         {
           "id": "grvc.stonks",
-          "barStyle": "sparkline"
+          "barStyle": "text"
         },
         {
           "id": "omarchy.system-update"
