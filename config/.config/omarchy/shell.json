@@ -45,7 +45,8 @@
           "id": "omarchy.weather"
         },
         {
-          "id": "grvc.stonks"
+          "id": "grvc.stonks",
+          "barStyle": "sparkline"
         },
         {
           "id": "omarchy.system-update"
